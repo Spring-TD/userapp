@@ -219,6 +219,109 @@ export function LoanProductCard({ product, disabled }: { product: MobileProduct;
     );
 }
 
+// ─── Featured slider ─────────────────────────────────────────────────────────
+const FEATURED_SLIDE_COUNT = 3;
+const FEATURED_AUTOPLAY_MS = 4500;
+const SWIPE_THRESHOLD_PX = 40;
+
+/** Up to `count` random products. Re-picks only when the set of product ids changes. */
+function useRandomProducts(products: MobileProduct[], count: number): MobileProduct[] {
+    const idsKey = products.map((product) => product.id).join('|');
+    return React.useMemo(() => {
+        const shuffled = [...products];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        return shuffled.slice(0, count);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [idsKey, count]);
+}
+
+function FeaturedProductSlider({
+    products,
+    label,
+    renderSlide,
+}: {
+    products: MobileProduct[];
+    label: string;
+    renderSlide: (product: MobileProduct) => React.ReactNode;
+}) {
+    const [activeIndex, setActiveIndex] = React.useState(0);
+    const touchStartX = React.useRef<number | null>(null);
+    const count = products.length;
+
+    React.useEffect(() => {
+        if (activeIndex >= count) setActiveIndex(0);
+    }, [activeIndex, count]);
+
+    // Restarts after every slide change, so a manual swipe/tap gets a full interval.
+    React.useEffect(() => {
+        if (count <= 1) return;
+        const timer = window.setTimeout(() => {
+            setActiveIndex((current) => (current + 1) % count);
+        }, FEATURED_AUTOPLAY_MS);
+        return () => window.clearTimeout(timer);
+    }, [activeIndex, count]);
+
+    if (count === 0) return null;
+
+    const goTo = (index: number) => setActiveIndex((index + count) % count);
+
+    return (
+        <div className="space-y-3">
+            <div
+                className="overflow-hidden"
+                onTouchStart={(event) => {
+                    touchStartX.current = event.touches[0]?.clientX ?? null;
+                }}
+                onTouchEnd={(event) => {
+                    const start = touchStartX.current;
+                    touchStartX.current = null;
+                    const end = event.changedTouches[0]?.clientX;
+                    if (start == null || end == null || count <= 1) return;
+                    const delta = end - start;
+                    if (Math.abs(delta) < SWIPE_THRESHOLD_PX) return;
+                    goTo(activeIndex + (delta < 0 ? 1 : -1));
+                }}
+            >
+                <div
+                    className="flex items-start transition-transform duration-500 ease-out"
+                    style={{ transform: `translateX(-${activeIndex * 100}%)` }}
+                >
+                    {products.map((product, index) => (
+                        <div
+                            key={product.id}
+                            className="w-full shrink-0"
+                            aria-hidden={index !== activeIndex}
+                        >
+                            {renderSlide(product)}
+                        </div>
+                    ))}
+                </div>
+            </div>
+
+            {count > 1 ? (
+                <div className="flex justify-center gap-1.5">
+                    {products.map((product, index) => (
+                        <button
+                            key={product.id}
+                            type="button"
+                            aria-label={`${label} ${index + 1} of ${count}`}
+                            aria-current={index === activeIndex}
+                            onClick={() => goTo(index)}
+                            className={cn(
+                                'h-1.5 rounded-full transition-all',
+                                index === activeIndex ? 'w-5 bg-[var(--sf-button,#1E40AF)]' : 'w-1.5 bg-gray-300',
+                            )}
+                        />
+                    ))}
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
 // ─── Featured loan ───────────────────────────────────────────────────────────
 export function FeaturedLoanProductCard({ product, disabled }: { product: MobileProduct; disabled?: boolean }) {
     const detailHref = loanProductApplyDetailHref(product.id);
@@ -563,6 +666,10 @@ export function MobileV2ProductList({ productType }: MobileV2ProductListProps) {
                 doesApplicationMatchProduct(application, productId) &&
                 blocksAnotherApplication(application),
         );
+    // Called before the early returns below so hook order stays stable.
+    const sliderProducts = useRandomProducts(filteredProducts, FEATURED_SLIDE_COUNT);
+    const sliderIds = new Set(sliderProducts.map((product) => product.id));
+    const hot = filteredProducts.filter((product) => !sliderIds.has(product.id));
 
     if (!tenantReady) return <LoadingState />;
     if (loading) return <LoadingState />;
@@ -577,8 +684,6 @@ export function MobileV2ProductList({ productType }: MobileV2ProductListProps) {
         );
 
     if (productType === 'Loan') {
-        const featured = filteredProducts.find((product) => product.isFeatured) ?? filteredProducts[0];
-        const hot = filteredProducts.filter((product) => product.id !== featured?.id);
         const featuredCtaProduct = filteredProducts.find((product) => !isBlocked(product.id)) ?? null;
         return (
             <div className="space-y-6">
@@ -597,7 +702,13 @@ export function MobileV2ProductList({ productType }: MobileV2ProductListProps) {
                         </span>
                     )}
                 </div>
-                {featured ? <FeaturedLoanProductCard product={featured} disabled={isBlocked(featured.id)} /> : null}
+                <FeaturedProductSlider
+                    products={sliderProducts}
+                    label="Featured loan"
+                    renderSlide={(product) => (
+                        <FeaturedLoanProductCard product={product} disabled={isBlocked(product.id)} />
+                    )}
+                />
 
                 {hot.length > 0 ? (
                     <div>
@@ -616,8 +727,6 @@ export function MobileV2ProductList({ productType }: MobileV2ProductListProps) {
     }
 
     if (productType === 'Mortgage') {
-        const featured = filteredProducts.find((product) => product.isFeatured) ?? filteredProducts[0];
-        const hot = filteredProducts.filter((product) => product.id !== featured?.id);
         return (
             <div className="space-y-6">
                 <div className="flex items-center justify-between">
@@ -629,7 +738,13 @@ export function MobileV2ProductList({ productType }: MobileV2ProductListProps) {
                         Check Eligibility
                     </Link>
                 </div>
-                {featured ? <FeaturedMortgageCard product={featured} disabled={isBlocked(featured.id)} /> : null}
+                <FeaturedProductSlider
+                    products={sliderProducts}
+                    label="Featured mortgage"
+                    renderSlide={(product) => (
+                        <FeaturedMortgageCard product={product} disabled={isBlocked(product.id)} />
+                    )}
+                />
 
                 {hot.length > 0 ? (
                     <div>
