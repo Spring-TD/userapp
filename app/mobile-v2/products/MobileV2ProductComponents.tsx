@@ -223,7 +223,6 @@ export function LoanProductCard({ product, disabled }: { product: MobileProduct;
 export function FeaturedLoanProductCard({ product, disabled }: { product: MobileProduct; disabled?: boolean }) {
     const detailHref = loanProductApplyDetailHref(product.id);
     const { displayName } = useMobileV2Tenant();
-    const [slide, setSlide] = React.useState(0);
     const loanAmount =
         product.amountMax != null
             ? formatNgn(product.amountMax).replace(/^NGN/, '')
@@ -288,17 +287,6 @@ export function FeaturedLoanProductCard({ product, disabled }: { product: Mobile
                     </Link>
                 </div>
             </div>
-            <div className="flex justify-center gap-2">
-                {[0, 1, 2].map((i) => (
-                    <button
-                        key={i}
-                        type="button"
-                        aria-label={`Loan highlight ${i + 1}`}
-                        onClick={() => setSlide(i)}
-                        className={cn('h-1.5 rounded-full transition-all', i === slide ? 'w-8 bg-[var(--sf-primary,#2563EB)]' : 'w-4 bg-gray-400')}
-                    />
-                ))}
-            </div>
         </div>
     );
 }
@@ -342,12 +330,11 @@ export function HotLoanProductCard({ product, compact, disabled }: { product: Mo
     );
 }
 
-// ─── Featured mortgage (carousel dots + Get Started → detail) ───────────────
+// ─── Featured mortgage (Get Started → detail) ───────────────────────────────
 export function FeaturedMortgageCard({ product, disabled }: { product: MobileProduct; disabled?: boolean }) {
     const detailHref = mortgageProductApplyDetailHref(product.id);
     const { displayName } = useMobileV2Tenant();
     const imageStyle = productImageBackgroundStyle(resolveProductDisplayImage(product));
-    const [slide, setSlide] = React.useState(0);
     const price = amountRange(product);
     const equityLine = mortgageEquityDisplay(product);
     const provider = poweredBy(displayName || undefined);
@@ -394,17 +381,6 @@ export function FeaturedMortgageCard({ product, disabled }: { product: MobilePro
                         {disabled ? 'Already Applied' : 'Get Started'}
                     </Button>
                 </Link>
-                <div className="mt-3 flex justify-center gap-1">
-                    {[0, 1, 2].map((i) => (
-                        <button
-                            key={i}
-                            type="button"
-                            aria-label={`Highlight ${i + 1}`}
-                            onClick={() => setSlide(i)}
-                            className={cn('h-1.5 rounded-full transition-all', i === slide ? 'w-5 bg-[var(--sf-button,#1E40AF)]' : 'w-1.5 bg-gray-300')}
-                        />
-                    ))}
-                </div>
             </div>
         </div>
     );
