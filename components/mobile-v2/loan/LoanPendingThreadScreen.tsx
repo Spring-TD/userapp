@@ -171,7 +171,7 @@ export function LoanPendingThreadScreen({
   }, [applicationId, application.userId, wallet?.userId, workflowVersion])
 
   const currentStep = resolveLoanWorkflowStep(liveApplication)
-  const thread = buildLoanThread(currentStep)
+  const thread = buildLoanThread(currentStep, liveApplication)
   const cta = applicationId ? loanStepCta(currentStep, applicationId) : null
 
   const refreshWorkflow = useCallback(() => {

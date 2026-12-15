@@ -1,3 +1,4 @@
+import { pendingReviewDescription } from '@/lib/applicationWorkflowStatus'
 import type { StorefrontApplication } from '@/lib/storefrontApplicationClient'
 
 /** 5-step loan workflow after application submission — resolved from backend only. */
@@ -180,7 +181,16 @@ export function preferLoanWorkflowStatus(
     if (n.includes('awaiting_disburs') || n === 'offer_accepted') return 40
     if (n.includes('offer')) return 30
     if (n === 'approved') return 20
-    if (n === 'under_review' || n === 'guarantor_kyc_requested') return 10
+    if (
+      [
+        'under_review',
+        'guarantor_kyc_requested',
+        'guarantor_invite_pending',
+        'guarantor_accepted',
+        'requirements_submitted',
+      ].includes(n)
+    )
+      return 10
     return 5
   }
   return vals.reduce<string | undefined>((best, current) => {
@@ -245,7 +255,10 @@ const STEP_META: Record<
   },
 }
 
-export function buildLoanThread(current: LoanWorkflowStep): LoanThreadItem[] {
+export function buildLoanThread(
+  current: LoanWorkflowStep,
+  application?: StorefrontApplication,
+): LoanThreadItem[] {
   if (current === 'declined') {
     return [
       {
@@ -266,6 +279,9 @@ export function buildLoanThread(current: LoanWorkflowStep): LoanThreadItem[] {
     step,
     stepNumber: index + 1,
     ...STEP_META[step],
+    ...(step === 'pending_approval' && current === 'pending_approval'
+      ? { description: pendingReviewDescription(application, STEP_META.pending_approval.description) }
+      : {}),
     status: index < currentIndex ? 'done' : index === currentIndex ? 'current' : 'upcoming',
   }))
 }

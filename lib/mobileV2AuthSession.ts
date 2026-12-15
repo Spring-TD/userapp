@@ -7,7 +7,8 @@ import { clearSecureTokens } from "@/lib/tokenManager"
 
 export const MOBILE_V2_LOGIN_PATH = "/mobile-v2/auth/login"
 
-const AUTH_PUBLIC_PREFIXES = ["/mobile-v2/auth/"] as const
+// Guarantors open their invite without an account, so they must never be sent to login.
+const AUTH_PUBLIC_PREFIXES = ["/mobile-v2/auth/", "/guarantor/"] as const
 
 export function isMobileV2AuthPublicPath(pathname: string): boolean {
   // Root serves the storefront splash/onboarding entry.

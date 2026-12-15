@@ -1,4 +1,6 @@
+import type { ApplicationGuarantor } from "@/lib/generated/userapp/model"
 import { apiClient } from "@/lib/api"
+import { specStatusStage } from "@/lib/applicationWorkflowStatus"
 import { buildProductApplyBody, type ProductApplyBody } from "@/lib/productApplyPayload"
 import type { PlatformFields } from "@/lib/platformApplicationFields"
 import { resolveWalletUserId } from "@/lib/resolveWalletUserId"
@@ -59,6 +61,7 @@ export type StorefrontApplication = {
   mortgageSelection?: Record<string, unknown>
   product?: Record<string, unknown>
   contractSnapshot?: {
+    guarantors?: ApplicationGuarantor[]
     requirements?: {
       security?: Record<string, unknown>
       documentsToDownload?: Array<{ name?: string; fileUrl?: string }>
@@ -418,14 +421,14 @@ export function applicationUpstreamId(application?: StorefrontApplication | null
 export function canShowPendingPage(application?: StorefrontApplication | null): boolean {
   if (!applicationUpstreamId(application)) return false
   const workflow = normalizeWorkflowStatus(application?.loanWorkflowStatus)
+  const stage = specStatusStage(application)
   return (
-    workflow === "under_review" ||
     workflow === "guarantor_kyc_requested" ||
+    stage === "in_progress" ||
+    stage === "review" ||
     workflow === "offer_pending" ||
     workflow === "offer_sent" ||
-    workflow === "approved" ||
     workflow === "rejected" ||
-    workflow === "declined" ||
     workflow === "awaiting_disbursement" ||
     workflow === "awaiting_acceptance" ||
     workflow === "disbursed" ||
@@ -871,23 +874,6 @@ export async function saveApplicationProgress({
       error: axiosApplicationError(error, "Could not save application progress."),
     }
   }
-}
-
-export async function addApplicationGuarantor(
-  applicationId: string,
-  body: { userId: string; fullName: string; email: string; phone: string; occupation?: string; relationship?: string; country?: string },
-) {
-  const res = await apiClient.post<ApiEnvelope<{ guarantor?: { id?: string; fullName?: string; email?: string; phone?: string; kyc?: { verificationUrl?: string } }; application?: StorefrontApplication }>>(
-    `/v1/applications/${encodeURIComponent(applicationId)}/guarantors`,
-    body,
-    { includeAuth: true, timeout: 60_000 },
-  )
-
-  if (res.data?.success === false || res.status >= 400) {
-    return { ok: false as const, error: parseApiError(res.data, res.status) }
-  }
-
-  return { ok: true as const, data: res.data?.data }
 }
 
 export type SpouseKycPerson = {
