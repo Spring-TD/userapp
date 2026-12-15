@@ -1,3 +1,4 @@
+import { pendingReviewDescription } from '@/lib/applicationWorkflowStatus'
 import type { StorefrontApplication } from '@/lib/storefrontApplicationClient'
 import {
   extractPostApprovalFulfillment,
@@ -317,7 +318,10 @@ function merchantDecisionCopy(application: StorefrontApplication): { description
   }
   return {
     status: 'current',
-    description: 'Waiting for the merchant to approve or reject your application.',
+    description: pendingReviewDescription(
+      application,
+      'Waiting for the merchant to approve or reject your application.',
+    ),
   }
 }
 

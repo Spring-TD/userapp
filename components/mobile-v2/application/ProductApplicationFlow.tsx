@@ -7,7 +7,6 @@ import { useSearchParams } from 'next/navigation'
 import {
   Check,
   CheckCircle,
-  ChevronDown,
   ChevronLeft,
   Copy,
   Download,
@@ -21,7 +20,6 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
-  addApplicationGuarantor,
   canShowPendingPage,
   fetchApplicationById,
   initializeProductApplication,
@@ -37,6 +35,10 @@ import {
   type RequirementSubmission,
   type StorefrontApplication,
 } from '@/lib/storefrontApplicationClient'
+import { usePostApiV1ApplicationsApplicationIdGuarantors } from '@/lib/generated/userapp/applications-—-guarantor/applications-—-guarantor'
+import type { ApplicationGuarantor } from '@/lib/generated/userapp/model'
+import { apiErrorMessage } from '@/lib/http/apiErrorMessage'
+import { specStatusStage } from '@/lib/applicationWorkflowStatus'
 import { sanitizeProductId } from '@/lib/sanitizeProductId'
 import { mortgagePendingDetailHref } from '@/lib/mortgageApplyRoutes'
 import { useMobileV2Tenant } from '@/contexts/MobileV2TenantContext'
@@ -89,6 +91,9 @@ type Guarantor = {
   verificationUrl?: string
   occupation?: string
   country?: string
+  relationship?: string
+  inviteStatus?: ApplicationGuarantor['inviteStatus']
+  acceptUrl?: string
 }
 
 type ApplicationDraft = {
@@ -115,10 +120,30 @@ const OUTLINE_HOVER = 'bg-secondary/80 text-secondary-foreground shadow-xs hover
 const OUTLINE_ACTIVE = 'bg-secondary/80 text-secondary-foreground shadow-xs hover:bg-secondary/80'
 const BRAND_SOFT = 'bg-[color-mix(in_srgb,var(--sf-button,#1E40AF)_10%,white)]'
 
-const DEFAULT_GUARANTOR: Guarantor = {
-  name: 'Charles Avis',
-  phone: '+2347045271',
-  email: 'talktowithcharles@gmail.com',
+const EMPTY_GUARANTOR: Guarantor = { name: '', phone: '', email: '', occupation: '', relationship: '' }
+
+const INVITE_STATUS = {
+  pending: { label: 'Invite pending', className: 'bg-amber-100 text-amber-800' },
+  accepted: { label: 'Accepted', className: 'bg-green-100 text-green-800' },
+  declined: { label: 'Declined', className: 'bg-red-100 text-red-700' },
+} as const
+
+/** Older applications were saved with this placeholder for details the form did not collect. */
+function guarantorDetail(value?: string): string {
+  const text = value?.trim() ?? ''
+  return text.toLowerCase() === 'not specified' ? '' : text
+}
+
+function guarantorFromApi(g: ApplicationGuarantor): Guarantor {
+  return {
+    name: g.fullName ?? '',
+    phone: g.phone ?? '',
+    email: g.email ?? '',
+    occupation: guarantorDetail(g.occupation),
+    relationship: guarantorDetail(g.relationship),
+    inviteStatus: g.inviteStatus ?? 'pending',
+    acceptUrl: g.acceptUrl,
+  }
 }
 
 const APPLICATION_DRAFT_PREFIX = 'mobile-v2-product-application-draft'
@@ -868,9 +893,7 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
   const [sheet, setSheet] = useState<
     | 'create_account'
     | 'guarantor_form'
-    | 'guarantor_generating'
     | 'guarantor_success'
-    | 'guarantor_added'
     | 'spouse_form'
     | 'spouse_generating'
     | 'spouse_success'
@@ -900,11 +923,8 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
     hrName: '',
     hrEmail: '',
   })
-  const [guarantorDraft, setGuarantorDraft] = useState<Guarantor>({
-    name: '',
-    phone: '',
-    email: '',
-  })
+  const [guarantorDraft, setGuarantorDraft] = useState<Guarantor>(EMPTY_GUARANTOR)
+  const addGuarantor = usePostApiV1ApplicationsApplicationIdGuarantors()
   const [platformFields, setPlatformFields] = useState<PlatformFieldsDraft>(DEFAULT_PLATFORM_FIELDS_DRAFT)
   const [spouse, setSpouse] = useState<Guarantor | null>(null)
   const [spouseDraft, setSpouseDraft] = useState<Guarantor>({
@@ -922,6 +942,9 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
     void applicationRevision
     return readInitializedApplication()
   }, [applicationRevision])
+  // Adding a guarantor or saving requirements can change the status before the applicant has submitted.
+  const alreadySubmitted =
+    canShowPendingPage(initializedApplication) && specStatusStage(initializedApplication) !== 'in_progress'
   const providerName = applicationProvider(initializedApplication, tenantDisplayName, tenantSubdomain)
   const productId = sanitizeProductId(productIdProp || searchParams.get('productId') || initializedApplication?.productId || '')
   const applicationId = searchParams.get('applicationId') || initializedApplication?.id || initializedApplication?._id || ''
@@ -1052,7 +1075,8 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
           name: draft.guarantorDraft?.name || '',
           phone: draft.guarantorDraft?.phone || '',
           email: draft.guarantorDraft?.email || '',
-          verificationUrl: draft.guarantorDraft?.verificationUrl,
+          occupation: draft.guarantorDraft?.occupation || '',
+          relationship: draft.guarantorDraft?.relationship || '',
         })
         setPlatformFields(
           draft.platformFields ||
@@ -1083,6 +1107,13 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
     }
     setDraftHydrated(true)
   }, [draftHydrated, currentDraftKey, steps, applicationProgressKey, initializedApplication?.amount, amountBounds.min])
+
+  // The saved application is the source of truth for guarantors and their invite status.
+  useEffect(() => {
+    const saved = initializedApplication?.contractSnapshot?.guarantors
+    if (!draftHydrated || !Array.isArray(saved) || saved.length === 0) return
+    setGuarantors(saved.map(guarantorFromApi))
+  }, [draftHydrated, initializedApplication])
 
   // Seed amount once when catalog/min arrives late — never while the user is editing / clearing.
   useEffect(() => {
@@ -1337,7 +1368,7 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
 
     // Only leave apply when Spring has synced to Plata (upstreamApplicationId + review workflow).
     // Do NOT treat local status === PENDING / account_created as enough.
-    if (canShowPendingPage(initializedApplication)) {
+    if (alreadySubmitted) {
       setError(null)
       setStepErrors([])
       setDraftNotice(null)
@@ -1566,70 +1597,57 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
     }
   }
 
-  const handleGenerateGuarantorKyc = async () => {
-    if (!applicationId || !userId) {
-      setError('Application was not initialized. Please go back and create the account again.')
-      setSheet(null)
-      return
-    }
-
-    const fullName = guarantorDraft.name.trim()
-    const email = guarantorDraft.email.trim()
-    const phone = guarantorDraft.phone.trim()
-
-    if (!fullName || !email || !phone) {
-      setGuarantorSubmitError('Please enter the guarantor full name, email, and phone.')
-      return
-    }
-
+  const openGuarantorForm = (draft?: Guarantor) => {
+    if (draft) setGuarantorDraft(draft)
     setGuarantorSubmitError(null)
-    setSheet('guarantor_generating')
-    const generatingStartedAt = Date.now()
-
-    try {
-      const result = await addApplicationGuarantor(applicationId, {
-        userId,
-        fullName,
-        email,
-        phone,
-        occupation: 'Not specified',
-        relationship: 'Not specified',
-        country: 'NG',
-      })
-
-      if (!result.ok) {
-        setGuarantorSubmitError(result.error)
-        setSheet('guarantor_form')
-        return
-      }
-
-      const addedGuarantor: Guarantor = {
-        name: result.data?.guarantor?.fullName || fullName,
-        phone: result.data?.guarantor?.phone || phone,
-        email: result.data?.guarantor?.email || email,
-        verificationUrl: result.data?.guarantor?.kyc?.verificationUrl,
-      }
-
-      setGuarantors([addedGuarantor])
-      setLastAddedGuarantor(addedGuarantor)
-
-      const minimumGeneratingMs = 1200
-      const elapsed = Date.now() - generatingStartedAt
-      if (elapsed < minimumGeneratingMs) {
-        await new Promise((resolve) => window.setTimeout(resolve, minimumGeneratingMs - elapsed))
-      }
-
-      setSheet('guarantor_success')
-    } catch {
-      setGuarantorSubmitError('Could not generate the KYC link. Please try again.')
-      setSheet('guarantor_form')
-    }
+    setSheet('guarantor_form')
   }
 
-  const closeGuarantorSuccess = () => {
-    setSheet(null)
+  /** Adds a guarantor. Posting the same email again while the invite is pending resends it. */
+  const submitGuarantor = async () => {
+    if (addGuarantor.isPending) return
+    if (!applicationId) {
+      setGuarantorSubmitError('Application was not initialized. Please go back and create the account again.')
+      return
+    }
+
+    const data = {
+      fullName: guarantorDraft.name.trim(),
+      email: guarantorDraft.email.trim(),
+      phone: guarantorDraft.phone.trim(),
+      occupation: guarantorDraft.occupation?.trim() ?? '',
+      relationship: guarantorDraft.relationship?.trim() ?? '',
+    }
+    if (Object.values(data).some((value) => !value)) {
+      setGuarantorSubmitError('Please fill in all the fields.')
+      return
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
+      setGuarantorSubmitError('Enter a valid email address.')
+      return
+    }
+
     setGuarantorSubmitError(null)
-    setGuarantorDraft({ name: '', phone: '', email: '' })
+    try {
+      const response = await addGuarantor.mutateAsync({
+        applicationId,
+        data: { ...data, ...(userId ? { userId } : {}) },
+      })
+      const added = guarantorFromApi({ ...data, ...response.data?.guarantor })
+      const all = response.data?.guarantors
+      setGuarantors((current) =>
+        all?.length
+          ? all.map(guarantorFromApi)
+          : [...current.filter((g) => g.email.toLowerCase() !== added.email.toLowerCase()), added],
+      )
+      setLastAddedGuarantor(added)
+      setGuarantorDraft(EMPTY_GUARANTOR)
+      setStepErrors([])
+      setSheet('guarantor_success')
+      void refreshApplicationSnapshot()
+    } catch (error: unknown) {
+      setGuarantorSubmitError(apiErrorMessage(error, 'We could not add your guarantor. Please try again.'))
+    }
   }
 
   const handleGenerateSpouseKyc = async () => {
@@ -1991,36 +2009,56 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
           {activeStep === 'guarantor' && requiresGuarantor ? (
             <div className="space-y-3">
               <SectionTitle>Guarantor</SectionTitle>
+              {guarantors.map((guarantor) => {
+                const status = INVITE_STATUS[guarantor.inviteStatus ?? 'pending'] ?? INVITE_STATUS.pending
+                const isPending = status === INVITE_STATUS.pending
+                return (
+                  <div key={guarantor.email} className="rounded-2xl bg-gray-100 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <p className={`min-w-0 break-words text-sm font-bold ${BRAND_INK}`}>{guarantor.name}</p>
+                      <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold', status.className)}>
+                        {status.label}
+                      </span>
+                    </div>
+                    <p className="mt-1 break-words text-[10px] text-gray-500">
+                      {guarantor.phone} | {guarantor.email}
+                    </p>
+                    {isPending ? (
+                      <div className="mt-3 flex flex-wrap gap-4">
+                        {guarantor.acceptUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => void copyVerificationUrl(guarantor.acceptUrl, 'Invite link copied.')}
+                            className={`inline-flex items-center gap-1 text-xs font-bold ${BRAND_INK}`}
+                          >
+                            <Copy className="h-3 w-3" />
+                            Copy invite link
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => openGuarantorForm(guarantor)}
+                          className={`text-xs font-bold ${BRAND_INK}`}
+                        >
+                          Resend invite
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              })}
               {guarantors.length > 0 ? (
-                <div className="relative rounded-2xl bg-gray-100 p-4 pr-10">
-                  <p className={`text-sm font-bold ${BRAND_INK}`}>{guarantors[0].name}</p>
-                  <p className="mt-1 text-[10px] text-gray-500">
-                    {guarantors[0].phone} | {guarantors[0].email}
-                  </p>
-                  {guarantors[0].verificationUrl ? (
-                    <button
-                      type="button"
-                      onClick={() => void copyVerificationUrl(guarantors[0].verificationUrl, 'Guarantor KYC link copied.')}
-                      className={`mt-3 inline-flex items-center gap-1 text-xs font-bold ${BRAND_INK}`}
-                    >
-                      <Copy className="h-3 w-3" />
-                      Copy KYC URL
-                    </button>
-                  ) : null}
-                  <span className="absolute right-4 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--sf-button,#1E40AF)] text-white">
-                    <Check className="h-3 w-3" />
-                  </span>
-                </div>
+                <p className="text-xs leading-relaxed text-gray-500">
+                  You can continue your application while an invite is pending. It can only be approved after your
+                  guarantors accept.
+                </p>
               ) : null}
               <button
                 type="button"
-                onClick={() => {
-                  setGuarantorSubmitError(null)
-                  setSheet(guarantors.length > 0 ? 'guarantor_added' : 'guarantor_form')
-                }}
+                onClick={() => openGuarantorForm(EMPTY_GUARANTOR)}
                 className={`inline-flex items-center gap-1 rounded-xl bg-gray-100 px-3 py-2 text-sm font-bold ${BRAND_INK}`}
               >
-                <Plus className="h-3 w-3" /> Add a Guarantor
+                <Plus className="h-3 w-3" /> Add Guarantor
               </button>
             </div>
           ) : null}
@@ -2127,7 +2165,7 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
               {submitting ? 'Submitting...' : 'Please wait...'}
             </span>
           ) : activeStep === 'product' ? (
-            canShowPendingPage(initializedApplication) ? (
+            alreadySubmitted ? (
               'Continue'
             ) : (
               'Submit application'
@@ -2222,150 +2260,113 @@ export function ProductApplicationFlow({ kind, productId: productIdProp }: { kin
       )}
 
       {sheet === 'guarantor_form' && (
-        <BottomSheet onClose={() => setSheet(null)}>
-          <h2 className={`mb-7 text-center text-xl font-bold ${BRAND_INK}`}>Add Guarantor 1</h2>
+        <BottomSheet onClose={() => !addGuarantor.isPending && setSheet(null)}>
+          <form
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submitGuarantor()
+            }}
+          >
+          <h2 className={`mb-2 text-center text-xl font-bold ${BRAND_INK}`}>Add Guarantor</h2>
+          <p className="mb-6 text-center text-xs leading-relaxed text-gray-500">
+            We&apos;ll email them a link to accept your request.
+          </p>
           <div className="space-y-3">
             <InputPill
-              placeholder="Full Name"
+              placeholder="Full name"
               value={guarantorDraft.name}
+              readOnly={addGuarantor.isPending}
               onChange={(name) => setGuarantorDraft((g) => ({ ...g, name }))}
             />
             <InputPill
               placeholder="Email"
               type="email"
               value={guarantorDraft.email}
+              readOnly={addGuarantor.isPending}
               onChange={(email) => setGuarantorDraft((g) => ({ ...g, email }))}
             />
             <InputPill
               placeholder="Phone"
               type="tel"
               value={guarantorDraft.phone}
+              readOnly={addGuarantor.isPending}
               onChange={(phone) => setGuarantorDraft((g) => ({ ...g, phone }))}
             />
-            <InputPill placeholder="Occupation" />
-            <InputPill placeholder="Relationship with Guarantor" right={<ChevronDown className="h-4 w-4 text-gray-400" />} />
+            <InputPill
+              placeholder="Occupation"
+              value={guarantorDraft.occupation ?? ''}
+              readOnly={addGuarantor.isPending}
+              onChange={(occupation) => setGuarantorDraft((g) => ({ ...g, occupation }))}
+            />
+            <InputPill
+              placeholder="Relationship to you (e.g. Sister)"
+              value={guarantorDraft.relationship ?? ''}
+              readOnly={addGuarantor.isPending}
+              onChange={(relationship) => setGuarantorDraft((g) => ({ ...g, relationship }))}
+            />
           </div>
           {guarantorSubmitError ? (
-            <p className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-center text-xs text-red-600">{guarantorSubmitError}</p>
+            <p role="alert" className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-center text-xs text-red-600">
+              {guarantorSubmitError}
+            </p>
           ) : null}
           <Button
-            type="button"
+            type="submit"
+            disabled={addGuarantor.isPending}
             className={cn('mt-6 h-12 w-full rounded-full font-semibold', PRIMARY)}
-            onClick={() => void handleGenerateGuarantorKyc()}
           >
-            Generate KYC link for Guarantor 1
+            {addGuarantor.isPending ? (
+              <span className="inline-flex items-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                Sending invite…
+              </span>
+            ) : (
+              'Add Guarantor'
+            )}
           </Button>
-          <button type="button" className={`mt-5 w-full text-center text-sm font-medium ${BRAND_INK}`} onClick={() => setSheet(null)}>
-            No. Go back
+          <button
+            type="button"
+            disabled={addGuarantor.isPending}
+            className={`mt-5 w-full text-center text-sm font-medium disabled:opacity-50 ${BRAND_INK}`}
+            onClick={() => setSheet(null)}
+          >
+            Go back
           </button>
-        </BottomSheet>
-      )}
-
-      {sheet === 'guarantor_generating' && (
-        <BottomSheet onClose={() => undefined}>
-          <div className="flex flex-col items-center py-6 text-center">
-            <div className={`mb-6 flex h-20 w-20 items-center justify-center rounded-full ${BRAND_SOFT}`}>
-              <Loader2 className="h-10 w-10 animate-spin text-[var(--sf-button,#1E40AF)]" />
-            </div>
-            <h2 className={`text-xl font-bold ${BRAND_INK}`}>Generating KYC link</h2>
-            <p className="mx-auto mt-3 max-w-xs text-sm leading-relaxed text-gray-500">
-              Please wait while we generate a secure KYC verification link for your guarantor.
-            </p>
-          </div>
+          </form>
         </BottomSheet>
       )}
 
       {sheet === 'guarantor_success' && (
-        <BottomSheet onClose={closeGuarantorSuccess}>
+        <BottomSheet onClose={() => setSheet(null)}>
           <div className="flex flex-col items-center py-4 text-center">
             <div className={`mb-6 flex h-20 w-20 items-center justify-center rounded-full ${BRAND_SOFT}`}>
               <CheckCircle className="h-10 w-10 text-[var(--sf-button,#1E40AF)]" />
             </div>
-            <h2 className={`text-xl font-bold ${BRAND_INK}`}>KYC link generated</h2>
+            <h2 className={`text-xl font-bold ${BRAND_INK}`}>Invite sent</h2>
             <p className="mx-auto mt-3 max-w-xs text-sm leading-relaxed text-gray-500">
-              The KYC verification link for{' '}
-              <strong>{lastAddedGuarantor?.name || 'your guarantor'}</strong> has been generated successfully.
+              We emailed <strong>{lastAddedGuarantor?.name || 'your guarantor'}</strong> at{' '}
+              <strong>{lastAddedGuarantor?.email}</strong> with a link to accept. You can continue your application in the
+              meantime.
             </p>
-            <p className={`mx-auto mt-4 max-w-xs rounded-xl p-4 text-xs leading-relaxed ${BRAND_SOFT} ${BRAND_INK}`}>
-              An email has been sent to <strong>{lastAddedGuarantor?.email || 'the guarantor'}</strong> with
-              instructions to complete their KYC verification.
-            </p>
-            {lastAddedGuarantor?.verificationUrl ? (
+            {lastAddedGuarantor?.acceptUrl ? (
               <button
                 type="button"
-                onClick={() => void copyVerificationUrl(lastAddedGuarantor.verificationUrl, 'Guarantor KYC link copied.')}
+                onClick={() => void copyVerificationUrl(lastAddedGuarantor.acceptUrl, 'Invite link copied.')}
                 className={`mt-5 inline-flex items-center gap-1 text-xs font-bold ${BRAND_INK}`}
               >
                 <Copy className="h-3 w-3" />
-                Copy KYC URL
+                Copy invite link
               </button>
             ) : null}
             <Button
               type="button"
               className={cn('mt-8 h-12 w-full rounded-full font-semibold', PRIMARY)}
-              onClick={closeGuarantorSuccess}
+              onClick={() => setSheet(null)}
             >
               Back to application
             </Button>
           </div>
-        </BottomSheet>
-      )}
-
-      {sheet === 'guarantor_added' && (
-        <BottomSheet onClose={() => setSheet(null)}>
-          <h2 className={`mb-4 text-center text-xl font-bold ${BRAND_INK}`}>Add Guarantor 1</h2>
-          <p className={`mb-5 rounded p-3 text-[11px] leading-relaxed ${BRAND_SOFT} ${BRAND_INK}`}>
-            Share the KYC URL with each of your Guarantor(s) to complete their KYC before you can
-            submit your application
-          </p>
-          <p className="mb-3 text-sm font-semibold text-gray-700">1 of 2 Guarantor Added</p>
-          <div className="relative rounded-2xl bg-gray-100 p-4 pr-10">
-            <p className={`text-sm font-bold ${BRAND_INK}`}>
-              {(guarantors[0] ?? DEFAULT_GUARANTOR).name}
-            </p>
-            <p className="mt-1 text-[10px] text-gray-500">
-              {(guarantors[0] ?? DEFAULT_GUARANTOR).phone} | {(guarantors[0] ?? DEFAULT_GUARANTOR).email}
-            </p>
-            {(guarantors[0] ?? DEFAULT_GUARANTOR).verificationUrl ? (
-              <button
-                type="button"
-                onClick={() =>
-                  void copyVerificationUrl(
-                    (guarantors[0] ?? DEFAULT_GUARANTOR).verificationUrl,
-                    'Guarantor KYC link copied.',
-                  )
-                }
-                className={`mt-4 inline-flex items-center gap-1 text-xs font-bold ${BRAND_INK}`}
-              >
-                <Copy className="h-3 w-3" />
-                Copy KYC URL
-              </button>
-            ) : null}
-            <span className="absolute right-4 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--sf-button,#1E40AF)] text-white">
-              <Check className="h-3 w-3" />
-            </span>
-          </div>
-          <button
-            type="button"
-            className={`mt-5 text-sm font-bold ${BRAND_INK}`}
-            onClick={() => {
-              setGuarantorSubmitError(null)
-              setGuarantorDraft({ name: '', phone: '', email: '' })
-              setSheet('guarantor_form')
-            }}
-          >
-            + Add Another Guarantor
-          </button>
-          <Button
-            type="button"
-            className={cn('mt-8 h-12 w-full rounded-full font-semibold', PRIMARY)}
-            onClick={() => setSheet(null)}
-          >
-            Save & Continue
-          </Button>
-          <button type="button" className={`mt-5 w-full text-center text-sm font-medium ${BRAND_INK}`} onClick={() => setSheet(null)}>
-            No. Go back
-          </button>
         </BottomSheet>
       )}
 
