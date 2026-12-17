@@ -336,7 +336,7 @@ export async function pollMortgageDownPaymentStatus(
 export async function signMortgageContract(applicationId: string, userId: string) {
   return postApplication(
     `/v1/applications/${encodeURIComponent(applicationId)}/pending-approved-mortgage/contract/sign`,
-    { userId, accepted: true },
+    { userId, acceptedTerms: true },
   )
 }
 
