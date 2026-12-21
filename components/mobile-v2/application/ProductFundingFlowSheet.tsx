@@ -12,6 +12,7 @@ import { assignSavingsAccountTheme } from '@/lib/savingsCardTheme';
 import {
     formatApplicationAmountHint,
     parseApplicationAmount,
+    sanitizeAmountInput,
     validateApplicationAmount,
 } from '@/lib/applicationAmount';
 import { YesNoField, PepSearchNotice } from '@/components/mobile-v2/application/ApplicantProfileFields';
@@ -100,6 +101,8 @@ export function ProductFundingFlowSheet({
     const [accountCreationMessage, setAccountCreationMessage] = useState('');
     const [provisionedAccount, setProvisionedAccount] = useState<ProvisionedAccount | null>(null);
     const [provisionedApplicationId, setProvisionedApplicationId] = useState<string>('');
+    // Below-minimum errors show only after the user leaves the field, so typing "5" on the way to "5000" isn't flagged.
+    const [amountTouched, setAmountTouched] = useState(false);
     const [form, setForm] = useState<FundingFlowForm>({
         name: '',
         purpose: '',
@@ -121,6 +124,7 @@ export function ProductFundingFlowSheet({
         setAccountCreationMessage('');
         setProvisionedAccount(null);
         setProvisionedApplicationId('');
+        setAmountTouched(false);
         setForm({
             name: '',
             purpose: '',
@@ -202,12 +206,19 @@ export function ProductFundingFlowSheet({
     };
 
     const enteredAmount = parseApplicationAmount(form.amount) ?? 0;
+    const amountRangeError = form.amount.trim()
+        ? enteredAmount > 0
+            ? validateApplicationAmount(enteredAmount, amountMin, amountMax)
+            : 'Enter a valid amount.'
+        : null;
+    const showAmountError = Boolean(amountRangeError) && amountTouched;
     const canSubmit = Boolean(
         form.name.trim() &&
         form.purpose.trim() &&
         form.duration.trim() &&
         form.frequency &&
         form.amount.trim() &&
+        !amountRangeError &&
         form.acceptedTerms &&
         (form.politicallyExposed === 'yes' || form.politicallyExposed === 'no'),
     );
@@ -552,15 +563,24 @@ export function ProductFundingFlowSheet({
                         <input
                             value={form.amount}
                             onChange={(event) => {
-                                updateForm('amount', event.target.value);
+                                // Keystrokes/pastes that would go above the maximum are ignored.
+                                const next = sanitizeAmountInput(event.target.value, amountMax);
+                                if (next === null) return;
+                                updateForm('amount', next);
                                 setSetupError(null);
                             }}
+                            onBlur={() => setAmountTouched(true)}
                             placeholder={amountPlaceholder}
-                            inputMode="numeric"
-                            className="h-12 w-full rounded-full bg-gray-100 px-5 text-sm outline-none ring-[var(--sf-button,#2563EB)]/20 placeholder:text-gray-400 focus:ring-2"
+                            inputMode="decimal"
+                            aria-invalid={showAmountError}
+                            className={`h-12 w-full rounded-full bg-gray-100 px-5 text-sm outline-none placeholder:text-gray-400 focus:ring-2 ${
+                                showAmountError
+                                    ? 'ring-2 ring-red-400 focus:ring-red-400'
+                                    : 'ring-[var(--sf-button,#2563EB)]/20'
+                            }`}
                         />
-                        <p className="px-1 text-[11px] text-gray-500">
-                            {formatApplicationAmountHint(amountMin, amountMax)}
+                        <p className={`px-1 text-[11px] ${showAmountError ? 'text-red-500' : 'text-gray-500'}`}>
+                            {showAmountError ? amountRangeError : formatApplicationAmountHint(amountMin, amountMax)}
                         </p>
                         <button
                             type="button"
